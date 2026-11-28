@@ -1,5 +1,7 @@
-// png-squeeze-01 entry v1: colour-type reduction + per-row filter screening (minsum/pairs/brute)
-// + zlib level 9. Own implementation of the PNG codec (spec), no kit code copied.
+// png-squeeze-01 entry v3: colour-type reduction + per-row filter screening (minsum/pairs/brute)
+// + hand-written DEFLATE: hash-chain LZ77 with a second (near) match candidate per position,
+//   optimal-parse DP with Huffman-cost iteration (best of 6), 256 KiB blocks.
+// Own implementation of the PNG codec (spec), no kit code copied.
 import { deflateSync, inflateSync } from 'node:zlib';
 import { constants } from 'node:zlib';
 import { mkdirSync, readdirSync, readFileSync, writeFileSync } from 'node:fs';
@@ -435,8 +437,6 @@ class Matcher {
   matchLen(pos, cand, maxLen) {
     const d = this.data, dv = this.dv;
     let len = 0;
-    const end = pos + maxLen;
-    // compare 4 bytes at a time while at least 4 remain
     while (len + 4 <= maxLen) {
       if (dv.getUint32(pos + len, true) !== dv.getUint32(cand + len, true)) break;
       len += 4;
@@ -444,32 +444,40 @@ class Matcher {
     while (len < maxLen && d[pos + len] === d[cand + len]) len++;
     return len;
   }
-  // longest match at pos; returns [len, dist]. minLen: only interested in matches > minLen (for lazy check).
+  // longest match at pos; returns [len, dist, nearLen, nearDist]. minLen: only interested in matches > minLen.
   // inserted: true if pos was just inserted into the table (chain starts at prev[pos], skipping self);
   // false if pos is not in the table yet (chain starts at head[hash]).
+  // near = best match with dist <= 4096; tracked alongside the overall best.
   longest(pos, maxLen, maxChain, minLen, inserted, nice = 128) {
     const d = this.data, n = this.n;
-    if (pos > n - MIN_MATCH) return [0, 0];
+    if (pos > n - MIN_MATCH) return [0, 0, 0, 0];
     const limit = Math.max(0, pos - WINDOW);
     let bestLen = minLen, bestDist = 0;
+    let nearLen = minLen, nearDist = 0;
     let cand = inserted ? this.prev[pos] : this.head[this.hashAt(pos)];
     let chain = 0;
-    // quick reject: candidate must match the byte at bestLen and the last byte
+    let postNice = 0;
+    // quick reject uses nearLen (the smaller threshold): a candidate that cannot beat
+    // nearLen improves neither tracker.
     while (cand >= limit && chain < maxChain) {
       chain++;
-      if (bestLen > 0) {
-        // fast reject on the byte just past the current best length
-        if (d[cand + bestLen] !== d[pos + bestLen]) { cand = this.prev[cand]; continue; }
-      }
+      const dist = pos - cand;
+      if (d[cand + nearLen] !== d[pos + nearLen]) { cand = this.prev[cand]; continue; }
       const len = this.matchLen(pos, cand, maxLen);
       if (len > bestLen) {
-        bestLen = len; bestDist = pos - cand;
+        bestLen = len; bestDist = dist;
         if (len >= maxLen) break;
-        if (len >= nice) break; // nice length
+      }
+      if (dist <= 4096 && len > nearLen) {
+        nearLen = len; nearDist = dist;
+      }
+      if (bestLen >= nice) {
+        if (nearLen >= 8) break; // good enough overall + near
+        if (++postNice > 128) break; // bounded extra search for a near match
       }
       cand = this.prev[cand];
     }
-    return [bestLen, bestDist];
+    return [bestLen, bestDist, nearLen, nearDist];
   }
 }
 
@@ -675,17 +683,20 @@ function computeMatches(data, maxChain, nice = 258) {
   const m = new Matcher(data);
   const mLen = new Uint16Array(n);
   const mDist = new Uint32Array(n);
+  const mLenN = new Uint16Array(n);
+  const mDistN = new Uint32Array(n);
   for (let i = 0; i < n; i++) {
     m.insert(i);
     if (i > n - MIN_MATCH) break;
     const maxLen = Math.min(MAX_MATCH, n - i);
-    const [len, dist] = m.longest(i, maxLen, maxChain, 2, true, nice);
+    const [len, dist, nlen, ndist] = m.longest(i, maxLen, maxChain, 2, true, nice);
     mLen[i] = len; mDist[i] = dist;
+    mLenN[i] = nlen; mDistN[i] = ndist;
   }
-  return { mLen, mDist };
+  return { mLen, mDist, mLenN, mDistN };
 }
 
-function dpParse(data, mLen, mDist, litLen, distLen) {
+function dpParse(data, mLen, mDist, litLen, distLen, mLenN = null, mDistN = null) {
   const n = data.length;
   // precompute match-length bit costs (length code + extra bits) for lengths 3..258
   const lenCost = new Float64Array(259);
@@ -723,6 +734,28 @@ function dpParse(data, mLen, mDist, litLen, distLen) {
         const mc = base + lenCost[ml];
         if (mc < cost[i + ml]) { cost[i + ml] = mc; prev[i + ml] = i; choice[i + ml] = ml; choiceDist[i + ml] = dist; }
       }
+      // second candidate: a shorter but much nearer match can beat a far longest match
+      // (only worth trying when the overall match's distance is expensive)
+      if (mLenN !== null && dc >= 18) {
+        const nl = mLenN[i], nd = mDistN[i];
+        if (nl >= 3 && nd !== dist && nd > 0) {
+          const ndc = distCode(nd);
+          const nbase = c + distLen[ndc] + DIST_EXTRA[ndc];
+          let lastB2 = 0;
+          for (let k = 0; k < 29; k++) {
+            const b = BOUNDARIES[k];
+            if (b > nl) break;
+            if (b === lastB2) continue;
+            lastB2 = b;
+            const mc = nbase + lenCost[b];
+            if (mc < cost[i + b]) { cost[i + b] = mc; prev[i + b] = i; choice[i + b] = b; choiceDist[i + b] = nd; }
+          }
+          if (nl !== lastB2) {
+            const mc = nbase + lenCost[nl];
+            if (mc < cost[i + nl]) { cost[i + nl] = mc; prev[i + nl] = i; choice[i + nl] = nl; choiceDist[i + nl] = nd; }
+          }
+        }
+      }
     }
   }
   const syms = [], lens = [], dists = [];
@@ -753,16 +786,34 @@ function dpParse(data, mLen, mDist, litLen, distLen) {
 }
 
 // Full DP parse with Huffman-cost iteration. Returns the same shape as lazyParse.
-function dpParseFull(data, maxChain, iterations, nice) {
-  const { mLen, mDist } = computeMatches(data, maxChain, nice ?? 258);
-  let litLen = FIXED_LIT_LEN, distLen = FIXED_DIST_LEN;
-  let parse = null;
-  for (let it = 0; it < iterations; it++) {
-    parse = dpParse(data, mLen, mDist, litLen, distLen);
-    litLen = huffmanLengths(parse.litFreq, 15);
-    distLen = huffmanLengths(parse.distFreq, 15);
+function bodyBits(parse, litLen, distLen) {
+  let bits = 0;
+  const { syms, lens, dists } = parse;
+  for (let t = 0; t < syms.length; t++) {
+    const s = syms[t];
+    if (s < 257) bits += litLen[s];
+    else {
+      const lc = s - 257;
+      bits += litLen[s] + LEN_EXTRA[lc];
+      const dc = distCode(dists[t]);
+      bits += distLen[dc] + DIST_EXTRA[dc];
+    }
   }
-  return parse;
+  return bits;
+}
+function dpParseFull(data, maxChain, iterations, nice) {
+  const { mLen, mDist, mLenN, mDistN } = computeMatches(data, maxChain, nice ?? 258);
+  let litLen = FIXED_LIT_LEN, distLen = FIXED_DIST_LEN;
+  let parse = null, bestParse = null, bestCost = Infinity;
+  for (let it = 0; it < iterations; it++) {
+    parse = dpParse(data, mLen, mDist, litLen, distLen, mLenN, mDistN);
+    const nl = huffmanLengths(parse.litFreq, 15);
+    const nd = huffmanLengths(parse.distFreq, 15);
+    const self = bodyBits(parse, nl, nd);
+    if (self < bestCost) { bestCost = self; bestParse = parse; }
+    litLen = nl; distLen = nd;
+  }
+  return bestParse;
 }
 
 // ---------- main entry: deflate a whole stream ----------
@@ -893,18 +944,14 @@ function encode(rgba, width, height) {
     const chunks = chunkBytes(form);
     for (const choice of form.filters) {
       const data = filtered(form.samples, width, height, form.bpp, choice);
-      // level 6 ranks the (form, filter) candidates the same as level 9 on the practice set,
-      // at roughly half the time; the final bytes come from our own deflate below, not from zlib.
       const zlib = deflateSync(data, { level: 6, memLevel: 9, strategy: constants.Z_DEFAULT_STRATEGY });
       const bytes = zlib.length + chunks;
       if (best === null || bytes < best.bytes) best = { form, bytes, data, chunks };
     }
   }
   const data = best.data;
-  const lazy = deflateLite(data, {});
-  const dp = deflateLite(data, { parse: 'dp', dpIter: 2, maxChain: 512 });
-  const idat = lazy.length <= dp.length ? lazy : dp;
-  return pngOfForm(width, height, best.form, idat);
+  const dp = deflateLite(data, { parse: 'dp', dpIter: 6, maxChain: 512, nice: 258, blockSize: 262144 });
+  return pngOfForm(width, height, best.form, dp);
 }
 
 const I = process.env.MAKEFUN_INPUT_DIR ?? '/input';

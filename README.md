@@ -1,37 +1,29 @@
-# png-squeeze-01 entry v2
+# png-squeeze-01 entry v3
 
 A lossless PNG re-compressor for make.fun's `png-squeeze-01-run-20261127`:
-screenshots (1280x720 RGBA) squeezed into the smallest PNG.
+1280x720 RGBA screenshots in, smallest possible pixel-exact PNG out.
 
-v2 builds on v1 (same PNG codec, colour-type reduction and per-row filter
-screening) and replaces the final zlib level-9 pass with a hand-written
-DEFLATE encoder, then keeps whichever of two parses is smaller per image.
+## How it works
 
-Approach (all original code, Node built-ins only):
+- **Forms**: palette (colour type 3, by count or by luminance) when the image
+  has at most 256 colours; grey (0) / grey+alpha (4) when every pixel is grey;
+  RGB (2) / RGBA (6) otherwise; a single fully-transparent value keys a tRNS
+  chunk instead of an alpha channel when possible. Every form is screened by
+  zlib level 6 size (including PLTE/tRNS chunk bytes); the smallest wins.
+- **Filters**: per row, one fixed filter, or the row's own choice by minimum
+  sum, fewest distinct byte pairs, or brute force (each of the five filters
+  compressed by zlib after the 32 KiB written before it, smallest kept).
+- **DEFLATE** (hand-written, no kit code): hash-chain LZ77. Each position
+  records two candidates: the longest match and the best match within
+  distance 4096; the optimal-parse DP (shortest path over length-code
+  boundaries) tries the near candidate whenever the longest match's distance
+  is expensive. Huffman costs are iterated 6 times and the best-scoring parse
+  is kept (self-consistent body bits). Blocks are 256 KiB with dynamic,
+  fixed, or stored encoding chosen per block, whichever is smallest.
 
-- Decode the stored RGBA input PNG.
-- Colour-type reduction: palette (<=256 colours, by count / by luminance),
-  grey / grey+alpha, RGB / RGBA, and a tRNS key when a single transparent
-  value is used.
-- Per-row filter choice: fixed filters, minimum-sum and fewest-pairs
-  heuristics, plus brute force (each filter tried per row, weighed by a
-  zlib trial over the preceding 32 KiB). Candidates are ranked with zlib
-  level 6, which picks the same winner as level 9 on the practice set at
-  roughly half the time; the final bytes come from the encoder below.
-- Custom DEFLATE (own implementation, no kit code): hash-chain LZ77
-  matching, optimal (length-limited) Huffman codes, dynamic/fixed/stored
-  block selection with exact bit-cost accounting, and block splitting.
-- Two parses per image, keep the smaller:
-  - lazy matching (longest match, 1-step lookahead), maxChain 4096;
-  - optimal parsing (shortest-path DP over match lengths, two Huffman-cost
-    iterations), maxChain 512. The DP tries, at each position, the longest
-    length in every DEFLATE length-code range, so it finds the globally
-    cheapest alignment instead of the locally longest match.
-- Deterministic: no clock, no randomness, no environment input; two runs
-  write byte-identical outputs.
+## Practice-set result (kit official scorer)
 
-Practice set (kit, official scorer): **726,612 / 1,000,000**
-(v1: 701,039; house baseline fixed-paeth 1.0.0: 420,399).
-Per instance: i001 722, i002 736, i003 710, i004 728, i005 764, i006 712,
-i007 703, i008 736. All 8 answered, pixel-exact.
-Single-core runtime for a set of 8 is about 50 s (wall budget 60 s).
+726,612 (v2) -> **736,367 / 1,000,000** on the 8-image practice set
+(vs baseline fixed-paeth 420,399), all 8 pixel-exact, ~48 s CPU for the set
+(60 s budget; v2 measured ~48 s on the same machine and graded fine),
+deterministic (two runs byte-identical).
