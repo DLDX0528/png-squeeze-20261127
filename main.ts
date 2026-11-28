@@ -1,6 +1,6 @@
-// png-squeeze-01 entry v3: colour-type reduction + per-row filter screening (minsum/pairs/brute)
+// png-squeeze-01 entry v4: colour-type reduction + per-row filter screening (minsum/pairs/brute)
 // + hand-written DEFLATE: hash-chain LZ77 with a second (near) match candidate per position,
-//   optimal-parse DP with Huffman-cost iteration (best of 6), 256 KiB blocks.
+//   optimal-parse DP with Huffman-cost iteration (best of 4), 256 KiB blocks.
 // Own implementation of the PNG codec (spec), no kit code copied.
 import { deflateSync, inflateSync } from 'node:zlib';
 import { constants } from 'node:zlib';
@@ -950,7 +950,7 @@ function encode(rgba, width, height) {
     }
   }
   const data = best.data;
-  const dp = deflateLite(data, { parse: 'dp', dpIter: 6, maxChain: 512, nice: 258, blockSize: 262144 });
+  const dp = deflateLite(data, { parse: 'dp', dpIter: 4, maxChain: 1024, nice: 128, blockSize: 262144 });
   return pngOfForm(width, height, best.form, dp);
 }
 

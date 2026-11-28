@@ -1,4 +1,4 @@
-# png-squeeze-01 entry v3
+# png-squeeze-01 entry v4
 
 A lossless PNG re-compressor for make.fun's `png-squeeze-01-run-20261127`:
 1280x720 RGBA screenshots in, smallest possible pixel-exact PNG out.
@@ -17,13 +17,16 @@ A lossless PNG re-compressor for make.fun's `png-squeeze-01-run-20261127`:
   records two candidates: the longest match and the best match within
   distance 4096; the optimal-parse DP (shortest path over length-code
   boundaries) tries the near candidate whenever the longest match's distance
-  is expensive. Huffman costs are iterated 6 times and the best-scoring parse
+  is expensive. Huffman costs are iterated 4 times and the best-scoring parse
   is kept (self-consistent body bits). Blocks are 256 KiB with dynamic,
   fixed, or stored encoding chosen per block, whichever is smallest.
+- **v4 change vs v3**: longer hash chains (1024 vs 512) — deep chains find
+  far better matches on repetitive screenshots (notably the alpha images);
+  `nice` early-exit lowered to 128 to keep the longer chains affordable,
+  Huffman iterations trimmed 6 -> 4 (converged by then on the practice set).
 
 ## Practice-set result (kit official scorer)
 
-726,612 (v2) -> **736,367 / 1,000,000** on the 8-image practice set
-(vs baseline fixed-paeth 420,399), all 8 pixel-exact, ~48 s CPU for the set
-(60 s budget; v2 measured ~48 s on the same machine and graded fine),
-deterministic (two runs byte-identical).
+736,367 (v3) -> **742,919 / 1,000,000** on the 8-image practice set
+(vs baseline fixed-paeth 420,399), all 8 pixel-exact, ~48 s for the set
+(60 s budget), deterministic (two runs byte-identical).
