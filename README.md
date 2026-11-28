@@ -1,32 +1,26 @@
-# png-squeeze-01 entry v4
+# png-squeeze-01 entry v5
 
-A lossless PNG re-compressor for make.fun's `png-squeeze-01-run-20261127`:
-1280x720 RGBA screenshots in, smallest possible pixel-exact PNG out.
+Lossless PNG re-compressor for make.fun's `png-squeeze-01-run-20261127`.
 
-## How it works
+v5 changes over v4 (practice 742,919 -> 745,443, kit grade-local verified):
+- `nice` 128 -> 160 in the hash-chain matcher: waiting for a longer match
+  finds longer matches more often. 192 was measured (+2,400 pts over 160)
+  but costs ~2.6s more and leaves too little margin under the 60s wall on a
+  1-CPU grader, so 160.
+- Exact far-candidate reject in the matcher: a far candidate (dist > 4096)
+  that cannot beat `bestLen` is useless for both trackers, so its `matchLen`
+  call is skipped; the nice-break check still runs exactly as before, so the
+  walk breaks at the same point and the match arrays are bit-identical
+  (verified by full checksum). Saves ~2s.
+- No close-candidate DP re-rank (v4/v5-draft had one): it costs ~6s per
+  challenger instance with unbounded variance across sets, for ~460 pts
+  on practice. Dropped for time safety.
 
-- **Forms**: palette (colour type 3, by count or by luminance) when the image
-  has at most 256 colours; grey (0) / grey+alpha (4) when every pixel is grey;
-  RGB (2) / RGBA (6) otherwise; a single fully-transparent value keys a tRNS
-  chunk instead of an alpha channel when possible. Every form is screened by
-  zlib level 6 size (including PLTE/tRNS chunk bytes); the smallest wins.
-- **Filters**: per row, one fixed filter, or the row's own choice by minimum
-  sum, fewest distinct byte pairs, or brute force (each of the five filters
-  compressed by zlib after the 32 KiB written before it, smallest kept).
-- **DEFLATE** (hand-written, no kit code): hash-chain LZ77. Each position
-  records two candidates: the longest match and the best match within
-  distance 4096; the optimal-parse DP (shortest path over length-code
-  boundaries) tries the near candidate whenever the longest match's distance
-  is expensive. Huffman costs are iterated 4 times and the best-scoring parse
-  is kept (self-consistent body bits). Blocks are 256 KiB with dynamic,
-  fixed, or stored encoding chosen per block, whichever is smallest.
-- **v4 change vs v3**: longer hash chains (1024 vs 512) — deep chains find
-  far better matches on repetitive screenshots (notably the alpha images);
-  `nice` early-exit lowered to 128 to keep the longer chains affordable,
-  Huffman iterations trimmed 6 -> 4 (converged by then on the practice set).
+Pipeline (unchanged from v4): colour-type reduction (palette/grey/RGB/RGBA +
+tRNS) + per-row filter screening (fixed filters, minsum, pairs, brute) ranked by
+zlib level 6, then a hand-written DEFLATE (hash-chain LZ77, maxChain 1024,
+nice 160, multi-candidate optimal-parse DP with 4 Huffman-cost iterations,
+256 KiB blocks). Own implementation of the PNG codec; no kit code copied.
 
-## Practice-set result (kit official scorer)
-
-736,367 (v3) -> **742,919 / 1,000,000** on the 8-image practice set
-(vs baseline fixed-paeth 420,399), all 8 pixel-exact, ~48 s for the set
-(60 s budget), deterministic (two runs byte-identical).
+Verification (practice set, kit grade-local): 8/8 pixel-exact, passed,
+score 745,443; two direct runs byte-identical; wall ~50.9s (budget 60s).

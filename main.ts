@@ -1,4 +1,4 @@
-// png-squeeze-01 entry v4: colour-type reduction + per-row filter screening (minsum/pairs/brute)
+// png-squeeze-01 entry v5: colour-type reduction + per-row filter screening (minsum/pairs/brute)
 // + hand-written DEFLATE: hash-chain LZ77 with a second (near) match candidate per position,
 //   optimal-parse DP with Huffman-cost iteration (best of 4), 256 KiB blocks.
 // Own implementation of the PNG codec (spec), no kit code copied.
@@ -463,6 +463,17 @@ class Matcher {
       chain++;
       const dist = pos - cand;
       if (d[cand + nearLen] !== d[pos + nearLen]) { cand = this.prev[cand]; continue; }
+      // A far candidate that cannot beat bestLen is useless for both trackers
+      // (it can never become the near match either). Skip its matchLen call, but
+      // still run the nice-break check exactly as the original would, so the walk
+      // breaks at the same point and the result is bit-identical (verified).
+      if (dist > 4096 && d[cand + bestLen] !== d[pos + bestLen]) {
+        if (bestLen >= nice) {
+          if (nearLen >= 8) break;
+          if (++postNice > 128) break;
+        }
+        cand = this.prev[cand]; continue;
+      }
       const len = this.matchLen(pos, cand, maxLen);
       if (len > bestLen) {
         bestLen = len; bestDist = dist;
@@ -938,20 +949,25 @@ function pngOfForm(width, height, form, idat) {
   chunks.push(['IEND', new Uint8Array(0)]);
   return pngOf(chunks);
 }
+// v5: nice 128 -> 160 (finds longer matches; 192 costs ~2.6s more for ~2,400 pts
+// and leaves too little margin under the 60s wall on a 1-CPU grader, so 160);
+// the exact far-candidate reject above keeps the matcher bit-identical while
+// skipping useless matchLen calls. No close-candidate re-rank: it costs ~6s per
+// challenger instance (unbounded across sets) for ~460 pts on practice.
 function encode(rgba, width, height) {
-  let best = null;
+  const cands = [];
   for (const form of formsOf(rgba)) {
     const chunks = chunkBytes(form);
     for (const choice of form.filters) {
       const data = filtered(form.samples, width, height, form.bpp, choice);
       const zlib = deflateSync(data, { level: 6, memLevel: 9, strategy: constants.Z_DEFAULT_STRATEGY });
-      const bytes = zlib.length + chunks;
-      if (best === null || bytes < best.bytes) best = { form, bytes, data, chunks };
+      cands.push({ form, bytes: zlib.length + chunks, data });
     }
   }
-  const data = best.data;
-  const dp = deflateLite(data, { parse: 'dp', dpIter: 4, maxChain: 1024, nice: 128, blockSize: 262144 });
-  return pngOfForm(width, height, best.form, dp);
+  cands.sort((a, b) => a.bytes - b.bytes);
+  const best = cands[0];
+  const dpOpts = { parse: 'dp', dpIter: 4, maxChain: 1024, nice: 160, blockSize: 262144 };
+  return pngOfForm(width, height, best.form, deflateLite(best.data, dpOpts));
 }
 
 const I = process.env.MAKEFUN_INPUT_DIR ?? '/input';
