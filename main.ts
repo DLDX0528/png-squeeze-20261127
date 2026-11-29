@@ -1,8 +1,9 @@
-// png-squeeze-01 entry v6: colour-type reduction + per-row filter screening (minsum/pairs/brute)
+// png-squeeze-01 entry v7: colour-type reduction + per-row filter screening (minsum/pairs/brute)
 // + hand-written DEFLATE: hash-chain LZ77 with a second (near) match candidate per position,
 //   optimal-parse DP with Huffman-cost iteration (best of 4), 256 KiB blocks.
-// v6 change over v5: nice 160 -> 258 for small (single-byte-per-pixel) filtered data
-// (palette/grey, 922,320 bytes); larger data keeps nice 160.
+// v7 change over v6: nice back to 160 for all data. v6's nice 258 on small data
+// timed out the official 60 s dev grading (score 0); v5's nice-160 params passed
+// that grading (745,443). v7 = v5 params: finish inside the budget first.
 // Own implementation of the PNG codec (spec), no kit code copied.
 import { deflateSync, inflateSync } from 'node:zlib';
 import { constants } from 'node:zlib';
@@ -951,11 +952,9 @@ function pngOfForm(width, height, form, idat) {
   chunks.push(['IEND', new Uint8Array(0)]);
   return pngOf(chunks);
 }
-// v6: small (single-byte-per-pixel) data gets the deepest match search (nice 258):
-// its matcher is cheap (922,320 bytes) and longer matches pay off most there
-// (practice: +3,027 over nice 160 on those images, i005 -406B, i008 -232B, i001 -81B,
-// i004 ~unchanged). Larger data keeps nice 160: nice 192 there gains only ~+700
-// for ~+3s and is content-dependent, not worth the wall budget.
+// v7: nice 160 for all data (v5 params). v6's nice 258 on small data timed out
+// the official 60 s dev grading; v5's nice-160 params passed it (745,443).
+// Finishing inside the budget beats a faster-looking entry that scores 0.
 function encode(rgba, width, height) {
   const cands = [];
   for (const form of formsOf(rgba)) {
@@ -968,7 +967,7 @@ function encode(rgba, width, height) {
   }
   cands.sort((a, b) => a.bytes - b.bytes);
   const best = cands[0];
-  const dpOpts = { parse: 'dp', dpIter: 4, maxChain: 1024, nice: best.data.length <= 1200000 ? 258 : 160, blockSize: 262144 };
+  const dpOpts = { parse: 'dp', dpIter: 4, maxChain: 1024, nice: best.data.length <= 1200000 ? 160 : 160, blockSize: 262144 };
   return pngOfForm(width, height, best.form, deflateLite(best.data, dpOpts));
 }
 
